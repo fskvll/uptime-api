@@ -46,6 +46,20 @@ class UptimeTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_health_does_not_contact_target(self):
+        self.target.status = 500
+        self.assertEqual(self.get("/healthz"), (200, {"ok": True}))
+        self.assertEqual(self.target.paths, [])
+        self.assertEqual(self.get(), (503, {"up": False, "status": 500}))
+        self.assertEqual(self.get("/healthz"), (200, {"ok": True}))
+        self.assertEqual(self.target.paths, ["/"])
+
+    def test_health_during_timeout(self):
+        self.target.status = None
+        self.assertEqual(self.get(), (503, {"up": False, "error": "timeout"}))
+        self.assertEqual(self.get("/healthz"), (200, {"ok": True}))
+        self.assertEqual(self.target.paths, ["/"])
+
     def test_success(self):
         self.target.status = 204
         self.assertEqual(self.get(), (200, {"up": True, "status": 204}))
@@ -68,7 +82,7 @@ class UptimeTest(unittest.TestCase):
         self.assertEqual(self.get(), (200, {"up": True, "status": 200}))
 
     def test_rejects_target_override(self):
-        for path in ("/check?url=http://127.0.0.1:1234", "/check/other"):
+        for path in ("/check?url=http://127.0.0.1:1234", "/check/other", "/healthz?port=1234"):
             self.assertEqual(self.get(path)[0], 404)
         self.assertEqual(self.target.paths, [])
 

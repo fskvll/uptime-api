@@ -26,8 +26,11 @@ class Handler(BaseHTTPRequestHandler):
         self.log_message("%s %s", self.command, code)
 
     def do_GET(self):
+        if self.path == "/healthz":
+            self.reply(200, {"ok": True})
+            return
         if self.path != "/check":
-            self.reply(404, {"error": "expected /check"})
+            self.reply(404, {"error": "not found"})
             return
 
         result = check(self.server.target_port, self.server.timeout_seconds)
@@ -43,12 +46,12 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def make_server(port, target_port, timeout=2.0):
+def make_server(port, target_port, timeout=2.0, *, bind=HOST):
     if not 1 <= target_port <= 65535 or not 0 <= port <= 65535:
         raise ValueError("Invalid port")
     if not 0 < timeout <= 60:
         raise ValueError("Timeout must be positive and at most 60 seconds")
-    server = ThreadingHTTPServer((HOST, port), Handler)
+    server = ThreadingHTTPServer((bind, port), Handler)
     if server.server_port == target_port:
         server.server_close()
         raise ValueError("The API cannot check itself")
@@ -59,16 +62,17 @@ def make_server(port, target_port, timeout=2.0):
 
 def main():
     parser = argparse.ArgumentParser(description="Check a local HTTP service")
+    parser.add_argument("--bind", choices=(HOST, "0.0.0.0"), default=HOST)
     parser.add_argument("--target-port", type=int, required=True)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--timeout", type=float, default=2, help="socket timeout in seconds")
     args = parser.parse_args()
     try:
-        server = make_server(args.port, args.target_port, args.timeout)
+        server = make_server(args.port, args.target_port, args.timeout, bind=args.bind)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     with server:
-        print(f"Listening on http://{HOST}:{server.server_port}/check", flush=True)
+        print(f"Listening on http://{args.bind}:{server.server_port}/check", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
