@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -10,8 +11,8 @@ from uptime import HOST, make_server
 class Service(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.paths.append(self.path)
-        if self.server.status is None:
-            self.server.release.wait(3)
+        self.server.received.set()
+        if not self.server.release.wait(5):
             return
         self.send_response(self.server.status)
         if self.server.status == 302:
@@ -32,7 +33,9 @@ class UptimeTest(unittest.TestCase):
         self.target = self.start(ThreadingHTTPServer((HOST, 0), Service))
         self.target.paths = []
         self.target.status = 200
+        self.target.received = threading.Event()
         self.target.release = threading.Event()
+        self.target.release.set()
         self.addCleanup(self.target.release.set)
         self.api = self.start(make_server(0, self.target.server_port, timeout=0.25))
 
@@ -54,8 +57,21 @@ class UptimeTest(unittest.TestCase):
         self.assertEqual(self.get("/healthz"), (200, {"ok": True}))
         self.assertEqual(self.target.paths, ["/"])
 
-    def test_health_during_timeout(self):
-        self.target.status = None
+    def test_health_while_check_is_pending(self):
+        self.target.release.clear()
+        self.api.timeout_seconds = 5
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.get)
+            try:
+                self.assertTrue(self.target.received.wait(1))
+                self.assertEqual(self.get("/healthz"), (200, {"ok": True}))
+                self.assertFalse(pending.done())
+            finally:
+                self.target.release.set()
+            self.assertEqual(pending.result(), (200, {"up": True, "status": 200}))
+
+    def test_health_after_timeout(self):
+        self.target.release.clear()
         self.assertEqual(self.get(), (503, {"up": False, "error": "timeout"}))
         self.assertEqual(self.get("/healthz"), (200, {"ok": True}))
         self.assertEqual(self.target.paths, ["/"])
@@ -75,10 +91,9 @@ class UptimeTest(unittest.TestCase):
         self.assertEqual(self.target.paths, ["/"])
 
     def test_timeout_and_recovery(self):
-        self.target.status = None
+        self.target.release.clear()
         self.assertEqual(self.get(), (503, {"up": False, "error": "timeout"}))
         self.target.release.set()
-        self.target.status = 200
         self.assertEqual(self.get(), (200, {"up": True, "status": 200}))
 
     def test_rejects_target_override(self):
